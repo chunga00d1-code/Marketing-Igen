@@ -9,7 +9,7 @@ COPY package.json yarn.lock ./
 # Install ALL dependencies (including devDependencies needed for build)
 # NODE_ENV must NOT be "production" here so devDeps are installed
 ENV NODE_ENV=development
-RUN yarn install --frozen-lockfile
+RUN ONNXRUNTIME_NODE_INSTALL_CUDA=skip yarn install --frozen-lockfile
 
 # Copy the entire workspace (excluding files in .dockerignore)
 COPY . .
@@ -42,7 +42,7 @@ ENV HYPERFRAMES_BROWSER_PATH=/usr/bin/chromium-headless-shell
 COPY --from=builder /app/package.json /app/yarn.lock ./
 
 # Install production dependencies and remove the download cache in the same layer.
-RUN yarn install --production --frozen-lockfile \
+RUN ONNXRUNTIME_NODE_INSTALL_CUDA=skip yarn install --production --frozen-lockfile \
     && yarn cache clean
 
 # Fail the image build before deployment if Sharp or its bundled musl libvips is missing.

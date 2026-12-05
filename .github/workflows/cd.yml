@@ -29,6 +29,8 @@ jobs:
           cache: 'yarn'
 
       - name: Install dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
         run: yarn install --frozen-lockfile
 
       - name: Type check
