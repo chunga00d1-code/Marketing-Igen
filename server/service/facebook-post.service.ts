@@ -383,29 +383,57 @@ export const facebookPostService = {
 
     // 3. Lấy danh sách Trang (Page) kèm Page Access Token vĩnh viễn (Never-expiring)
     console.log("[FB Service exchangeCode] Bắt đầu lấy danh sách Page...");
-    const pagesUrl = `https://graph.facebook.com/v25.0/me/accounts?access_token=${longUserToken}`;
-    
-    const pagesController = new AbortController();
-    const pagesTimeoutId = setTimeout(() => pagesController.abort(), 15000);
-    
-    let pagesRes;
-    try {
-      pagesRes = await (globalThis as any).fetch(pagesUrl, { signal: pagesController.signal });
-    } catch (err: any) {
-      console.error("[FB Service exchangeCode] Lỗi mạng khi lấy danh sách Page:", err.message || err);
-      throw new Error(`Không thể lấy danh sách Page: ${err.message || err}`);
-    } finally {
-      clearTimeout(pagesTimeoutId);
+    const pagesUrl = new URL("https://graph.facebook.com/v25.0/me/accounts");
+    pagesUrl.searchParams.set("access_token", longUserToken);
+
+    const pagesList: any[] = [];
+    const visitedPageUrls = new Set<string>();
+    let nextPagesUrl: URL | undefined = pagesUrl;
+
+    while (nextPagesUrl) {
+      const currentPagesUrl = nextPagesUrl.toString();
+      if (visitedPageUrls.has(currentPagesUrl)) {
+        throw new Error("Facebook Graph API trả về phân trang Page bị lặp.");
+      }
+      visitedPageUrls.add(currentPagesUrl);
+
+      const pagesController = new AbortController();
+      const pagesTimeoutId = setTimeout(() => pagesController.abort(), 15000);
+
+      let pagesRes;
+      try {
+        pagesRes = await (globalThis as any).fetch(currentPagesUrl, { signal: pagesController.signal });
+      } catch (err: any) {
+        console.error("[FB Service exchangeCode] Lỗi mạng khi lấy danh sách Page:", err.message || err);
+        throw new Error(`Không thể lấy danh sách Page: ${err.message || err}`);
+      } finally {
+        clearTimeout(pagesTimeoutId);
+      }
+
+      if (!pagesRes.ok) {
+        const errText = await pagesRes.text();
+        console.error(`[FB Service exchangeCode] Lấy danh sách Page lỗi: ${pagesRes.status} - ${errText}`);
+        throw new Error(`Lấy danh sách Page thất bại: ${pagesRes.status} - ${errText}`);
+      }
+
+      const pagesData = await pagesRes.json();
+      if (Array.isArray(pagesData.data)) {
+        pagesList.push(...pagesData.data);
+      }
+
+      const nextPageUrl = pagesData.paging?.next;
+      if (typeof nextPageUrl === "string" && nextPageUrl) {
+        const parsedNextPageUrl = new URL(nextPageUrl);
+        if (parsedNextPageUrl.origin !== pagesUrl.origin || parsedNextPageUrl.pathname !== pagesUrl.pathname) {
+          throw new Error("Facebook Graph API trả về đường dẫn phân trang Page không hợp lệ.");
+        }
+        nextPagesUrl = parsedNextPageUrl;
+      } else {
+        nextPagesUrl = undefined;
+      }
     }
 
-    if (!pagesRes.ok) {
-      const errText = await pagesRes.text();
-      console.error(`[FB Service exchangeCode] Lấy danh sách Page lỗi: ${pagesRes.status} - ${errText}`);
-      throw new Error(`Lấy danh sách Page thất bại: ${pagesRes.status} - ${errText}`);
-    }
-    const pagesData = await pagesRes.json();
-    const pagesList = pagesData.data || [];
-    console.log(`[FB Service exchangeCode] Lấy thành công ${pagesList.length} Pages.`);
+    console.log(`[FB Service exchangeCode] Lấy thành công ${pagesList.length} Pages qua ${visitedPageUrls.size} lượt API.`);
     return pagesList;
   },
 
