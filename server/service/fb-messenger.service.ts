@@ -284,6 +284,71 @@ export const fbMessengerService = {
     return FBMessageModel.find({ conversationId: refreshedConversation._id }).sort({ timestamp: 1 });
   },
 
+  async checkForHumanPageReplyBeforeAiSend(pageId: string, conversationId: string, recipientId: string,
+    token: string, tokenContext?: FacebookTokenContext) {
+    let conversation = await FBConversationModel.findOne({ _id: conversationId, pageId });
+    if (!conversation) return;
+
+    if (!conversation.facebookConversationId) {
+      await this.syncConversationsFromFacebook(pageId, tokenContext);
+      conversation = await FBConversationModel.findOne({ _id: conversationId, pageId });
+    }
+    if (!conversation?.facebookConversationId) {
+      console.warn(`[FB Service human reply check] No Graph conversation ID: pageId=${pageId}, conversationId=${conversationId}`);
+      return;
+    }
+
+    const fields = ["id", "message", "created_time", "from", "to", "attachments"].join(",");
+    const url = `https://graph.facebook.com/v25.0/${conversation.facebookConversationId}/messages?fields=${encodeURIComponent(fields)}&limit=25&access_token=${encodeURIComponent(token)}`;
+    const data = await this.fetchGraphJson(url);
+    const messages = Array.isArray(data?.data) ? data.data : [];
+    const latestInbound = await FBMessageModel.findOne({ conversationId, direction: "inbound" }).sort({ timestamp: -1 }).lean();
+    let latestInboundAt = latestInbound?.timestamp ? new Date(latestInbound.timestamp).getTime() : 0;
+
+    for (const message of messages) {
+      if (String(message?.from?.id || "") !== pageId && message?.created_time) {
+        const timestamp = new Date(message.created_time).getTime();
+        if (Number.isFinite(timestamp)) latestInboundAt = Math.max(latestInboundAt, timestamp);
+      }
+    }
+
+    const outboundMessages = messages
+      .filter(message => String(message?.from?.id || "") === pageId && message?.id && message?.created_time
+        && new Date(message.created_time).getTime() >= latestInboundAt)
+      .sort((left, right) => new Date(left.created_time).getTime() - new Date(right.created_time).getTime());
+    if (outboundMessages.length === 0) {
+      console.log(`[FB Service human reply check] Graph API checked: pageId=${pageId}, conversationId=${conversationId}, messages=${messages.length}, pageRepliesAfterLatestCustomer=0`);
+      return;
+    }
+
+    const messageIds = outboundMessages.map(message => String(message.id));
+    const knownMessages = await FBMessageModel.find({ conversationId, messageId: { $in: messageIds } },
+      { messageId: 1, senderType: 1 }).lean();
+    const knownSenderTypes = new Map(knownMessages.map(message => [message.messageId, message.senderType]));
+
+    for (const message of outboundMessages) {
+      if (knownSenderTypes.get(String(message.id)) === "ai") continue;
+      const timestamp = new Date(message.created_time).getTime();
+      const attachments = Array.isArray(message?.attachments?.data) ? message.attachments.data.map((attachment: any) => ({
+        type: attachment?.mime_type?.startsWith("image/") ? "image" : (attachment?.mime_type || attachment?.type || "attachment"),
+        payload: { url: attachment?.image_data?.url || attachment?.file_url || attachment?.video_data?.url || "" },
+      })) : [];
+      const recorded = await recordFacebookHumanEcho(pageId, {
+        sender: { id: pageId },
+        recipient: { id: recipientId },
+        timestamp,
+        message: { is_echo: true, mid: String(message.id), text: message.message || "", attachments },
+      });
+      if (!recorded) continue;
+      if (recorded.shouldCancel) aiAutoReplyService.cancelPendingReply(String(recorded.conversation._id), "human_reply");
+      emitToMessengerAccount("facebook", pageId, "new_message", { conversation: recorded.conversation, message: recorded.message });
+      emitToMessengerAccount("facebook", pageId, "conversation_updated", recorded.conversation);
+      console.log(`[FB Service human reply check] Graph API found Page reply; AI paused: pageId=${pageId}, conversationId=${conversationId}, messageId=${message.id}`);
+      return;
+    }
+    console.log(`[FB Service human reply check] Graph API checked: pageId=${pageId}, conversationId=${conversationId}, messages=${messages.length}, pageRepliesAfterLatestCustomer=${outboundMessages.length}, alreadyHandled=true`);
+  },
+
   normalizeWebhookBody(body: any) {
     if (body?.object === "page" && Array.isArray(body?.entry)) {
       return body;
@@ -379,8 +444,8 @@ export const fbMessengerService = {
       const messagingEvents = entry.messaging || [];
       if (messagingEvents.length > 0) {
         for (const event of messagingEvents) {
-          const isPageOutboundMessage = event.sender?.id === String(entry.id);
-          if (event.message?.is_echo || (event.message?.is_echo === undefined && isPageOutboundMessage)) {
+          const isPageOutboundMessage = String(event.sender?.id || "") === String(entry.id);
+          if (event.message && (isPageOutboundMessage || event.message.is_echo)) {
             const recorded = await recordFacebookHumanEcho(String(entry.id), event);
             if (recorded) {
               if (recorded.shouldCancel) aiAutoReplyService.cancelPendingReply(String(recorded.conversation._id), "human_reply");
@@ -914,7 +979,14 @@ export const fbMessengerService = {
     };
 
     try {
-      if (senderType === "ai") await assertFacebookAiReplyAllowed(resolvedPageId, conversationId);
+      if (senderType === "ai") {
+        try {
+          await this.checkForHumanPageReplyBeforeAiSend(resolvedPageId, conversationId, recipientPsid, token, tokenContext);
+        } catch (checkError: any) {
+          console.warn(`[FB Service human reply check] Graph API check failed for conversationId=${conversationId}:`, checkError.message || checkError);
+        }
+        await assertFacebookAiReplyAllowed(resolvedPageId, conversationId);
+      }
       const response = await facebookSendRequest(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
