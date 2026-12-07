@@ -70,12 +70,13 @@ test("echo attachments also trigger handoff; old events do not restart the pause
   assert.equal(state.message.mock.calls[0].arguments[1].$setOnInsert.attachments[0].type, "image");
 });
 
-test("rejects echoes for another Page and malformed events", async t => {
+test("rejects echoes for another Page and malformed events but accepts Page sends despite is_echo false", async t => {
   const state = setup(t);
   assert.equal(await recordFacebookHumanEcho("other-page", echo()), null);
   assert.equal(await recordFacebookHumanEcho("page", { ...echo(), timestamp: NaN }), null);
-  assert.equal(await recordFacebookHumanEcho("page", { ...echo(), message: { is_echo: false } }), null);
-  assert.equal(state.pause.mock.callCount(), 0);
+  const result = await recordFacebookHumanEcho("page", { ...echo(), message: { is_echo: false, mid: "human-false-echo" } });
+  assert.equal(result?.shouldCancel, true);
+  assert.equal(state.pause.mock.callCount(), 1);
 });
 
 test("last-minute send guard checks persisted pause even if a newer inbound message exists", async t => {

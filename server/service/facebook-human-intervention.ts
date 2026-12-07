@@ -34,7 +34,11 @@ type Echo = {
 export async function recordFacebookHumanEcho(pageId: string, event: Echo) {
   const message = event.message;
   const recipientId = event.recipient?.id;
-  if (!message || event.sender?.id !== pageId || message.is_echo === false || !recipientId || !message.mid) return null;
+  if (!message || event.sender?.id !== pageId) return null;
+  if (!recipientId || !message.mid) {
+    console.warn(`[FB Human Intervention] Page message thiếu recipient hoặc messageId: pageId=${pageId}, messageId=${message.mid || "n/a"}`);
+    return null;
+  }
   if (message.metadata === FACEBOOK_AI_METADATA) {
     console.log(`[FB Human Intervention] Bỏ qua echo do AI gửi: pageId=${pageId}, messageId=${message.mid}`);
     return null;

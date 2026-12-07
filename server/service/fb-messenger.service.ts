@@ -379,8 +379,8 @@ export const fbMessengerService = {
       const messagingEvents = entry.messaging || [];
       if (messagingEvents.length > 0) {
         for (const event of messagingEvents) {
-          const isPageOutboundMessage = event.sender?.id === String(entry.id);
-          if (event.message?.is_echo || (event.message?.is_echo === undefined && isPageOutboundMessage)) {
+          const isPageOutboundMessage = String(event.sender?.id || "") === String(entry.id);
+          if (event.message && (isPageOutboundMessage || event.message.is_echo)) {
             const recorded = await recordFacebookHumanEcho(String(entry.id), event);
             if (recorded) {
               if (recorded.shouldCancel) aiAutoReplyService.cancelPendingReply(String(recorded.conversation._id), "human_reply");
