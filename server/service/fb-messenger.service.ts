@@ -316,7 +316,10 @@ export const fbMessengerService = {
       .filter(message => String(message?.from?.id || "") === pageId && message?.id && message?.created_time
         && new Date(message.created_time).getTime() >= latestInboundAt)
       .sort((left, right) => new Date(left.created_time).getTime() - new Date(right.created_time).getTime());
-    if (outboundMessages.length === 0) return;
+    if (outboundMessages.length === 0) {
+      console.log(`[FB Service human reply check] Graph API checked: pageId=${pageId}, conversationId=${conversationId}, messages=${messages.length}, pageRepliesAfterLatestCustomer=0`);
+      return;
+    }
 
     const messageIds = outboundMessages.map(message => String(message.id));
     const knownMessages = await FBMessageModel.find({ conversationId, messageId: { $in: messageIds } },
@@ -343,6 +346,7 @@ export const fbMessengerService = {
       console.log(`[FB Service human reply check] Graph API found Page reply; AI paused: pageId=${pageId}, conversationId=${conversationId}, messageId=${message.id}`);
       return;
     }
+    console.log(`[FB Service human reply check] Graph API checked: pageId=${pageId}, conversationId=${conversationId}, messages=${messages.length}, pageRepliesAfterLatestCustomer=${outboundMessages.length}, alreadyHandled=true`);
   },
 
   normalizeWebhookBody(body: any) {
