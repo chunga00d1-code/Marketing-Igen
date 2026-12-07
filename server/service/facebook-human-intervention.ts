@@ -34,15 +34,27 @@ type Echo = {
 export async function recordFacebookHumanEcho(pageId: string, event: Echo) {
   const message = event.message;
   const recipientId = event.recipient?.id;
-  if (!message?.is_echo || event.sender?.id !== pageId || !recipientId || !message.mid
-    || message.metadata === FACEBOOK_AI_METADATA) return null;
+  if (!message || event.sender?.id !== pageId || message.is_echo === false || !recipientId || !message.mid) return null;
+  if (message.metadata === FACEBOOK_AI_METADATA) {
+    console.log(`[FB Human Intervention] Bỏ qua echo do AI gửi: pageId=${pageId}, messageId=${message.mid}`);
+    return null;
+  }
   const sentAt = new Date(event.timestamp ?? Date.now());
   if (!Number.isFinite(sentAt.getTime())) return null;
   const conversation = await FBConversationModel.findOne({ pageId, recipientId });
-  if (!conversation) return null;
+  if (!conversation) {
+    console.warn(`[FB Human Intervention] Không tìm thấy hội thoại cho tin Page gửi ra: pageId=${pageId}, messageId=${message.mid}`);
+    return null;
+  }
   const existing = await FBMessageModel.findOne({ messageId: message.mid, conversationId: conversation._id });
-  if (existing?.senderType) return null;
+  if (existing?.senderType) {
+    console.log(`[FB Human Intervention] Bỏ qua tin đã lưu: pageId=${pageId}, messageId=${message.mid}, senderType=${existing.senderType}`);
+    return null;
+  }
   const updated = await pauseFacebookForHuman(pageId, String(conversation._id), sentAt);
+  if (updated?.aiPausedUntil) {
+    console.log(`[FB Human Intervention] Đã tự tạm dừng AI: pageId=${pageId}, conversationId=${conversation._id}, until=${updated.aiPausedUntil.toISOString()}`);
+  }
   const saved = await FBMessageModel.findOneAndUpdate({ messageId: message.mid }, {
     $set: { senderType: "human" },
     $setOnInsert: { conversationId: conversation._id, senderId: pageId, recipientId,
